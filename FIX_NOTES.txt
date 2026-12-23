@@ -1,0 +1,65 @@
+OB56 Guild Glory Fix Notes
+==========================
+
+Problem
+-------
+Bots create accounts, join guild, start BR matches, and locally mark matches complete,
+but server-side guild glory (weeklyActivity / contribution) stays 0.
+
+Root causes found
+-----------------
+1) MATCH_IDLE_TIMEOUT was 18s and MATCH_GAME_IDLE_TIMEOUT 35s.
+   Bots left the UDP match too early. Server treats short/AFK sessions as
+   no contribution, so guild weekly glory never increases.
+
+2) No RUDP_PLAYER_QUIT_REQ was sent before closing the UDP socket.
+   Silent disconnect often skips match-result credit path.
+
+3) join_clan only tried a single payload + /RequestJoinClan.
+   Some open guilds / regions need alternate field layout or endpoint.
+   Join could report "ok" while membership was still pending.
+
+What was changed
+----------------
+br_engine.py
+- MATCH_IDLE_TIMEOUT: 18 -> 95
+- MATCH_GAME_IDLE_TIMEOUT: 35 -> 120
+- Added MIN_MATCH_STAY_AFTER_SYNC = 55
+  (after first game sync, bot must stay at least ~55s before early-leave logic)
+- Anti-AFK interval slightly relaxed (2.2-4.0s)
+- New send_player_quit_req(): sends cmd 191 (PLAYER_QUIT_REQ) + BYEBYE before close
+- play_game finally block now calls quit packet on completed matches
+- join_clan multi-mode payloads + multi-endpoints:
+  /RequestJoinClan, /JoinClan, /RequestJoinGuild
+  modes: classic, approval=0, clanId-only
+- Treat ALREADY_IN as success
+
+app.py
+- Default match_idle_timeout 95
+- Default match_search_timeout 55
+- Admin clamp minimum idle timeout raised to 45
+
+How to run
+----------
+1. Copy this folder over your previous bot folder (or extract zip).
+2. Keep your existing teams/ accounts if you want continuity.
+3. Restart process: python app.py
+4. Confirm bots show ONLINE / IN_MATCH longer than ~55s after game sync.
+5. After several completed matches, hit clan info refresh /api/clan/info?clan_id=...
+   weekly_glory / member weeklyActivity should start rising.
+
+Important
+---------
+- Guild must be open (or captain must accept join requests).
+- Closed guilds need captain approval; RequestJoinClan alone is not enough.
+- glory.json local counter is only a local match counter, NOT server guild glory.
+- Real glory is read from GetClanMainPageInfo member weeklyActivity/contribution.
+
+
+UI files added
+--------------
+templates/index.html  (web dashboard — was missing from previous FIXED zip)
+assets/guild-emblem.png
+teams/ (sample group file if present)
+
+serve path: app.py looks for templates/index.html then ./index.html
